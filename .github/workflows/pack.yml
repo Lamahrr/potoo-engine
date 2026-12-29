@@ -68,5 +68,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd result && sha256sum -c ./*.sha256)
-          gh release create "cef-$VERSION" result/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "CEF $VERSION" --notes "CEF $VERSION with Potoo's changes, without H.264 and AAC."
+          # Not with --target: GitHub refuses a commit whose workflows are no longer the current ones, and a build takes hours
+          gh release create "cef-$VERSION" result/* --repo "$GITHUB_REPOSITORY" \
+            --title "CEF $VERSION" --notes "CEF $VERSION with Potoo's changes, without H.264 and AAC. Packed at $GITHUB_SHA."
