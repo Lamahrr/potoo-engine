@@ -2,7 +2,7 @@
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 build=${BUILD_DIR:-$root/build}
 src=$build/chromium/src
-out=out/Release_GN_x64
+out=${OUT_DIR:-out/Release_GN_x64}
 export PATH=$build/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
 targets="cefsimple chrome_sandbox"
 say() { echo "=== $(date '+%H:%M') $*"; }

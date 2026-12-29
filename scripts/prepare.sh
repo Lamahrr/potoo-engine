@@ -30,7 +30,8 @@ export GN_OUT_CONFIGS=Release_GN_x64 GN_DEFINES="is_official_build=true use_sysr
 patch -p1 -N < "$root/patches/chromium.patch"
 cat "$out/args.gn"
 grep -qx 'ffmpeg_branding="Chromium"' "$out/args.gn" && grep -qx 'media_use_openh264=false' "$out/args.gn" || { echo "The settings without H.264 did not arrive"; exit 1; }
-if gn path "$out" //cef:cefsimple //third_party/openh264:encoder | grep -q "^//"; then echo "OpenH264 would be built in"; exit 1; fi
+path=$(gn path "$out" //cef:cefsimple //third_party/openh264:encoder)
+[[ $path == "No non-data paths found"* ]] || { echo "OpenH264 would be built in: $path"; exit 1; }
 
 say "Leave out what the build never reads"
 for dir in third_party/blink/web_tests chrome/test/data content/test/data media/test/data; do

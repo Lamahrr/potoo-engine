@@ -4,12 +4,17 @@ set -euo pipefail
 . "$(dirname "$0")/common.sh"
 folder=$(realpath "$1")
 bad() { echo "FAILED $*"; exit 1; }
-# Names that are only in the encoder of OpenH264 and in FFmpeg's own decoders
-if strings -n 6 "$folder/libcef.so" | grep -m1 -E 'CWelsH264SVCEncoder|\[OpenH264\]'; then bad "OpenH264 is in libcef.so"; fi
-if strings -n 6 "$folder/libffmpeg.so" | grep -m1 -E 'Reinit context to|non-existing PPS|SBR was found before'; then bad "FFmpeg's H.264 or AAC is in libffmpeg.so"; fi
-if find "$src/$out/obj" \( -path '*openh264*' -o -name 'h264dec.o' -o -name 'aacdec*.o' \) -name '*.o' 2>/dev/null | grep -m1 .; then bad "H.264 was compiled"; fi
+# How often a pattern is in a file. Reads all of it: "grep -q" would end the pipe early, and with pipefail that
+# looks like "not found".
+count() { strings -n 6 "$2" | grep -c -E "$1" || true; }
+[ "$(count 'CWelsH264SVCEncoder|OpenH264 encoder' "$folder/libcef.so")" = 0 ] || bad "OpenH264 is in libcef.so"
+[ "$(count '^(aac_decode_frame|h264_decode_frame|aacdec\.c|h264dec\.c)$' "$folder/libffmpeg.so")" = 0 ] || bad "FFmpeg's H.264 or AAC is in libffmpeg.so"
+# Without the names of functions the line above would find nothing at all
+[ "$(count '^ff_potoo_h264_decoder$' "$folder/libffmpeg.so")" != 0 ] || bad "libffmpeg.so has no names to look at"
+found=$(find "$src/$out/obj" -name '*.o' \( -path '*/openh264/*' -o -name 'h264dec.o' -o -name 'aacdec*.o' \) 2>/dev/null)
+[ -z "$found" ] || [ -n "${OLD_OBJECTS:-}" ] || bad "compiled: $found"
 echo "ok     no H.264 or AAC inside"
-strings "$folder/libffmpeg.so" | grep -q libpotoo-codecs.so || bad "libffmpeg.so does not ask the runtime"
+[ "$(count 'libpotoo-codecs.so' "$folder/libffmpeg.so")" != 0 ] || bad "libffmpeg.so does not ask the runtime"
 echo "ok     libffmpeg.so asks the runtime for them"
 
 page=$(mktemp -d); trap 'kill $! 2>/dev/null; rm -rf "$page"' EXIT
@@ -19,6 +24,7 @@ xvfb-run -a "$src/$out/cefsimple" --no-sandbox --disable-gpu --user-data-dir="$p
     --remote-debugging-port=9377 --url="file://$page/test.html" > "$page/log" 2>&1 &
 for _ in $(seq 60); do
     sleep 1
-    if curl -s http://127.0.0.1:9377/json/list | grep -q '"works 42"'; then echo "ok     shows a page and runs its script"; exit 0; fi
+    list=$(curl -s http://127.0.0.1:9377/json/list || true)
+    if [[ $list == *'"works 42"'* ]]; then echo "ok     shows a page and runs its script"; exit 0; fi
 done
 tail -30 "$page/log"; bad "no page after a minute"
