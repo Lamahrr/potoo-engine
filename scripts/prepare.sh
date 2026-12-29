@@ -10,6 +10,7 @@ mkdir -p "$build"
 curl -sSf --retry 5 -o "$build/automate-git.py" "https://raw.githubusercontent.com/chromiumembedded/cef/$commit/tools/automate/automate-git.py"
 python3 "$build/automate-git.py" --download-dir="$build" --branch="$branch" --checkout="$commit" \
     --no-chromium-history --no-debug-build --x64-build --no-build --no-distrib > "$build/sync.log" 2>&1 || { tail -60 "$build/sync.log"; exit 1; }
+"$build/depot_tools/ensure_bootstrap"   # The gn and autoninja in there need it
 rm -rf "$build/cef"   # A second copy, the one that counts is in chromium/src/cef
 
 say "Potoo's changes"
