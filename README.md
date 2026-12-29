@@ -5,7 +5,7 @@ with a few changes. All of it happens on GitHub: a new security release of CEF i
 published here without anybody's help.
 
 - **`patches/`** `cef.patch` and `chromium.patch` keep the tabs in a CEF Views window real Chrome tabs, so extensions
-  see them. `ffmpeg.patch` lets FFmpeg borrow H.264 and AAC from the Flatpak runtime.
+  see them. `ffmpeg.patch` and `media.patch` let FFmpeg borrow H.264 and AAC from the Flatpak runtime.
 - **`codecs/`** the code for that. No decoder or encoder for H.264 or AAC is ever compiled here.
 - **`scripts/`** the steps. `next.py` chooses the version, `check-patches.py` tries the patches in seconds, then
   `prepare.sh`, `build.sh` (as often as it takes, every run goes on where the last one stopped), `pack.sh` and `test.sh`.

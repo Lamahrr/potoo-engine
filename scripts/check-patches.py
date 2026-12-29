@@ -80,6 +80,11 @@ def main(version):
                     problems.append(f"CEF's {name}: {error}")
         problems.append(apply(src, ours, 1))
 
+        # The one before CEF's own patches, which do not touch that file
+        ours = (HERE / 'media.patch').read_text()
+        fetch(src, touched(ours), lambda name: gitiles('src', tag, name))
+        problems.append(apply(src, ours, 1))
+
         # FFmpeg: the revision is in Chromium's DEPS
         ours = (HERE / 'ffmpeg.patch').read_text()
         revision = re.search(r"'ffmpeg_revision': '([0-9a-f]{40})'", gitiles('src', tag, 'DEPS').decode()).group(1)

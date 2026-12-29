@@ -13,5 +13,7 @@ make_room() {
     sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /opt/ghc /usr/share/dotnet /usr/lib/dotnet /usr/share/swift \
         /opt/hostedtoolcache /usr/lib/google-cloud-sdk /usr/local/julia* /usr/lib/jvm /opt/microsoft /opt/google
     sudo docker image prune -af > /dev/null 2>&1 || true
-    df -h / /mnt; free -g
+    # Linking needs more memory than the machine has
+    sudo fallocate -l 16G /swap-build && sudo chmod 600 /swap-build && sudo mkswap /swap-build > /dev/null && sudo swapon /swap-build
+    df -h /; free -g
 }

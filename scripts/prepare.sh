@@ -18,15 +18,15 @@ patch -d cef -p1 -N < "$root/patches/cef.patch"
 
 say "CEF's own changes and the build files"
 "$src/build/install-build-deps.sh" --no-prompt --no-chromeos-fonts --no-arm --no-syms > "$build/deps.log" 2>&1 || { tail -40 "$build/deps.log"; exit 1; }
-# chromium.patch comes after CEF's own patches, so apply those first
-(cd cef && python3 tools/version_manager.py -u --fast-check && python3 tools/patcher.py) > "$build/patcher.log" 2>&1 || { tail -40 "$build/patcher.log"; exit 1; }
-patch -p1 -N < "$root/patches/chromium.patch"
+patch -p1 -N < "$root/patches/media.patch"
 patch -d third_party/ffmpeg -p1 -N < "$root/patches/ffmpeg.patch"
 cp "$root"/codecs/{potoo_codecs.h,libavcodec_potoo.c} third_party/ffmpeg/libavcodec/
 
 mkdir -p "$out"
 export GN_OUT_CONFIGS=Release_GN_x64 GN_DEFINES="is_official_build=true use_sysroot=true symbol_level=0 chrome_pgo_phase=0 is_component_ffmpeg=true proprietary_codecs=true ffmpeg_branding=Chromium media_use_openh264=false"
-(cd cef && python3 tools/gclient_hook.py)
+(cd cef && python3 tools/gclient_hook.py) > "$build/hook.log" 2>&1 || { tail -80 "$build/hook.log"; exit 1; }
+# After CEF's own patches, which touch some of the same files
+patch -p1 -N < "$root/patches/chromium.patch"
 cat "$out/args.gn"
 grep -qx 'ffmpeg_branding="Chromium"' "$out/args.gn" && grep -qx 'media_use_openh264=false' "$out/args.gn" || { echo "The settings without H.264 did not arrive"; exit 1; }
 if gn path "$out" //cef:cefsimple //third_party/openh264:encoder | grep -q "^//"; then echo "OpenH264 would be built in"; exit 1; fi
