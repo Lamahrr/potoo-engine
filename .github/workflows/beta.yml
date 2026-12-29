@@ -1,0 +1,21 @@
+# Do the patches fit the Chromium that comes next? Shows weeks before it is needed.
+name: Beta
+on:
+  schedule:
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          built=$(gh release list --limit 100 --json tagName -q '.[].tagName' | sed -n 's/^cef-//p')
+          [ -n "$built" ] || { echo "Nothing built yet"; exit 0; }
+          beta=$(python3 scripts/next.py --beta $built)
+          [ -z "$beta" ] || python3 scripts/check-patches.py "$beta"

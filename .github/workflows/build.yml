@@ -1,0 +1,209 @@
+# Builds one version of CEF. GitHub's free machines stop a job after six hours, so the build goes on in the next one.
+name: Build
+run-name: CEF ${{ inputs.version }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: CEF version, like 158.0.7
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: build
+env:
+  VERSION: ${{ inputs.version }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 scripts/check-patches.py "$VERSION"
+      - run: . scripts/common.sh && make_room
+      - run: scripts/prepare.sh "$VERSION"
+      - run: scripts/state.sh save-source
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: source, path: source.tar.zst, retention-days: 2, compression-level: 0, if-no-files-found: error }
+      - run: scripts/state.sh save-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: out-0, path: out.tar.zst, retention-days: 2, compression-level: 0, if-no-files-found: error }
+
+  part1:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    outputs:
+      state: ${{ steps.build.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: . scripts/common.sh && make_room
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: source }
+      - run: scripts/state.sh load-source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: out-0 }
+      - run: scripts/state.sh load-out
+      - id: build
+        run: scripts/build.sh
+      - run: scripts/state.sh save-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: out-1, path: out.tar.zst, retention-days: 2, compression-level: 0, if-no-files-found: error }
+
+  part2:
+    needs: part1
+    if: needs.part1.outputs.state == 'more'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    outputs:
+      state: ${{ steps.build.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: . scripts/common.sh && make_room
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: source }
+      - run: scripts/state.sh load-source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: out-1 }
+      - run: scripts/state.sh load-out
+      - id: build
+        run: scripts/build.sh
+      - run: scripts/state.sh save-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: out-2, path: out.tar.zst, retention-days: 2, compression-level: 0, if-no-files-found: error }
+
+  part3:
+    needs: part2
+    if: needs.part2.outputs.state == 'more'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    outputs:
+      state: ${{ steps.build.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: . scripts/common.sh && make_room
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: source }
+      - run: scripts/state.sh load-source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: out-2 }
+      - run: scripts/state.sh load-out
+      - id: build
+        run: scripts/build.sh
+      - run: scripts/state.sh save-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: out-3, path: out.tar.zst, retention-days: 2, compression-level: 0, if-no-files-found: error }
+
+  part4:
+    needs: part3
+    if: needs.part3.outputs.state == 'more'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    outputs:
+      state: ${{ steps.build.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: . scripts/common.sh && make_room
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: source }
+      - run: scripts/state.sh load-source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: out-3 }
+      - run: scripts/state.sh load-out
+      - id: build
+        run: scripts/build.sh
+      - run: scripts/state.sh save-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: out-4, path: out.tar.zst, retention-days: 2, compression-level: 0, if-no-files-found: error }
+
+  part5:
+    needs: part4
+    if: needs.part4.outputs.state == 'more'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    outputs:
+      state: ${{ steps.build.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: . scripts/common.sh && make_room
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: source }
+      - run: scripts/state.sh load-source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: out-4 }
+      - run: scripts/state.sh load-out
+      - id: build
+        run: scripts/build.sh
+      - run: scripts/state.sh save-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: out-5, path: out.tar.zst, retention-days: 2, compression-level: 0, if-no-files-found: error }
+
+  part6:
+    needs: part5
+    if: needs.part5.outputs.state == 'more'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    outputs:
+      state: ${{ steps.build.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: . scripts/common.sh && make_room
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: source }
+      - run: scripts/state.sh load-source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: out-5 }
+      - run: scripts/state.sh load-out
+      - id: build
+        run: scripts/build.sh
+      - run: scripts/state.sh save-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: out-6, path: out.tar.zst, retention-days: 2, compression-level: 0, if-no-files-found: error }
+
+  pack:
+    needs: [part1, part2, part3, part4, part5, part6]
+    if: ${{ !cancelled() && !failure() && (needs.part1.outputs.state == 'done' || needs.part2.outputs.state == 'done' || needs.part3.outputs.state == 'done' || needs.part4.outputs.state == 'done' || needs.part5.outputs.state == 'done' || needs.part6.outputs.state == 'done') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: . scripts/common.sh && make_room
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: source }
+      - run: scripts/state.sh load-source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ (needs.part1.outputs.state == 'done' && 'out-1') || (needs.part2.outputs.state == 'done' && 'out-2') || (needs.part3.outputs.state == 'done' && 'out-3') || (needs.part4.outputs.state == 'done' && 'out-4') || (needs.part5.outputs.state == 'done' && 'out-5') || (needs.part6.outputs.state == 'done' && 'out-6') }}
+      - run: scripts/state.sh load-out
+      - run: sudo apt-get install -y xvfb > /dev/null
+      - run: scripts/pack.sh "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result, path: result, retention-days: 14, compression-level: 0, if-no-files-found: error }
+
+  # Six parts were not enough: that must not look like a success
+  unfinished:
+    needs: part6
+    if: needs.part6.outputs.state == 'more'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "::error::Not finished after 6 parts" && exit 1
+
+  release:
+    needs: pack
+    if: ${{ !cancelled() && needs.pack.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: result, path: result }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd result && sha256sum -c ./*.sha256)
+          gh release create "cef-$VERSION" result/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "CEF $VERSION" --notes "CEF $VERSION with Potoo's changes, without H.264 and AAC."

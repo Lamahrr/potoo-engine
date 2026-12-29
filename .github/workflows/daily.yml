@@ -1,0 +1,22 @@
+# Is there a newer CEF with security fixes? Then it is built. If this fails, GitHub sends a mail.
+name: Daily
+on:
+  schedule:
+    - cron: '23 5 * * *'
+    - cron: '23 17 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 scripts/test-next.py
+      - run: scripts/daily.sh
+      # GitHub switches timers off after 60 days without a change in the repository
+      - run: for file in daily.yml beta.yml; do gh workflow enable "$file" || true; done
