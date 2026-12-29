@@ -9,7 +9,7 @@ published here without anybody's help.
 - **`codecs/`** the code for that. No decoder or encoder for H.264 or AAC is ever compiled here.
 - **`scripts/`** the steps. `next.py` chooses the version, `check-patches.py` tries the patches in seconds, then
   `prepare.sh`, `build.sh` (as often as it takes, every run goes on where the last one stopped), `pack.sh` and `test.sh`.
-- **`.github/workflows/`** `daily.yml` looks for a new version, `build.yml` builds it, `beta.yml` tries the patches
+- **`.github/workflows/`** `daily.yml` looks for a new version, `build.yml` builds it, `pack.yml` packs and publishes it, `beta.yml` tries the patches
   on the version that comes next.
 
 Which Chromium: Chrome's extended stable branch, because CEF gets fixes for it for eight weeks.
