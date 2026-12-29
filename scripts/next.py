@@ -8,13 +8,17 @@
 Follows Chrome's extended stable branch (156, 160, 164, ...): CEF only has every other Chromium, and those get fixes
 for eight weeks. Never goes back to an older Chromium, that would break people's profiles.
 """
-import json, re, sys, time, urllib.request
+import json, os, re, sys, time, urllib.request
 
 
 def get(url):
+    headers = {'User-Agent': 'generic-client'}
+    # Without it, GitHub's machines share one small limit
+    if url.startswith('https://api.github.com/') and os.environ.get('GH_TOKEN'):
+        headers['Authorization'] = 'Bearer ' + os.environ['GH_TOKEN']
     for wait in (5, 20, 60, None):
         try:
-            return json.load(urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'generic-client'}), timeout=30))
+            return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30))
         except OSError:
             if wait is None:
                 raise
