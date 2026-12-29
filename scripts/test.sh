@@ -17,11 +17,11 @@ echo "ok     no H.264 or AAC inside"
 [ "$(count 'libpotoo-codecs.so' "$folder/libffmpeg.so")" != 0 ] || bad "libffmpeg.so does not ask the runtime"
 echo "ok     libffmpeg.so asks the runtime for them"
 
-page=$(mktemp -d); trap 'kill $! 2>/dev/null; rm -rf "$page"' EXIT
+page=$(mktemp -d); trap 'kill -- -$browser 2>/dev/null; sleep 2; rm -rf "$page" || true' EXIT
 echo '<title>wait</title><script>document.title = "works " + 6 * 7</script>' > "$page/test.html"
 # The sandbox needs rights that a build machine does not give. Potoo's own tests check it.
-xvfb-run -a "$src/$out/cefsimple" --no-sandbox --disable-gpu --user-data-dir="$page/profile" --cache-path="$page/cache" \
-    --remote-debugging-port=9377 --url="file://$page/test.html" > "$page/log" 2>&1 &
+setsid xvfb-run -a "$src/$out/cefsimple" --no-sandbox --disable-gpu --user-data-dir="$page/profile" --cache-path="$page/cache" \
+    --remote-debugging-port=9377 --url="file://$page/test.html" > "$page/log" 2>&1 & browser=$!
 for _ in $(seq 60); do
     sleep 1
     list=$(curl -s http://127.0.0.1:9377/json/list || true)
