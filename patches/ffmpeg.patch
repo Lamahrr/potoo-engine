@@ -1,0 +1,57 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index a00ce51..40316db 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -244,6 +244,13 @@ target(link_target_type, "ffmpeg_internal") {
+               "$platform_config_root/config.h",
+               "$platform_config_root/libavutil/avconfig.h",
+             ]
++  if (ffmpeg_branding == "Chromium" && is_linux) {
++    # Potoo: H.264 and AAC from the Flatpak runtime
++    sources += [
++      "libavcodec/libavcodec_potoo.c",
++      "libavcodec/potoo_codecs.h",
++    ]
++  }
+   inputs = ffmpeg_c_deps
+   include_dirs = [
+     platform_config_root,
+diff --git a/chromium/config/Chromium/linux/x64/libavcodec/codec_list.c b/chromium/config/Chromium/linux/x64/libavcodec/codec_list.c
+index 7d9debf..a3ba7ca 100644
+--- a/chromium/config/Chromium/linux/x64/libavcodec/codec_list.c
++++ b/chromium/config/Chromium/linux/x64/libavcodec/codec_list.c
+@@ -12,4 +12,6 @@ static const FFCodec * const codec_list[] = {
+     &ff_pcm_s32le_decoder,
+     &ff_pcm_u8_decoder,
+     &ff_libopus_decoder,
++    &ff_potoo_h264_decoder,
++    &ff_potoo_aac_decoder,
+     NULL };
+diff --git a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
+index 8153632..75d7fb8 100644
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -941,6 +941,13 @@ const FFCodec * codec_list[] = {
+     NULL
+ };
+ #else
++/* Potoo: H.264 and AAC from the Flatpak runtime, only in the "Chromium" configuration
++ * (libavcodec_potoo.c) */
++#pragma weak ff_potoo_codecs_available
++extern int ff_potoo_codecs_available(void);
++extern const FFCodec ff_potoo_h264_decoder;
++extern const FFCodec ff_potoo_aac_decoder;
++
+ #include "libavcodec/codec_list.c"
+ #endif
+ 
+@@ -949,6 +956,9 @@ const AVCodec *av_codec_iterate(void **opaque)
+     uintptr_t i = (uintptr_t)*opaque;
+     const FFCodec *c = codec_list[i];
+ 
++    /* The last two in the list */
++    if (c && c->p.wrapper_name && !strcmp(c->p.wrapper_name, "runtime") && !ff_potoo_codecs_available())
++        return NULL;
+     if (c) {
+         *opaque = (void*)(i + 1);
+         return &c->p;

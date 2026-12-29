@@ -1,0 +1,487 @@
+diff --git a/libcef/browser/browser_info_manager.cc b/libcef/browser/browser_info_manager.cc
+index 0ad39d1e5..d6fef490a 100644
+--- a/libcef/browser/browser_info_manager.cc
++++ b/libcef/browser/browser_info_manager.cc
+@@ -12,6 +12,11 @@
+ #include "cef/libcef/browser/browser_guest_util.h"
+ #include "cef/libcef/browser/browser_host_base.h"
+ #include "cef/libcef/browser/browser_platform_delegate.h"
++#include "cef/libcef/browser/chrome/browser_util.h"
++#include "cef/libcef/browser/chrome/chrome_browser_host_impl.h"
++#include "chrome/browser/ui/browser.h"
++#include "extensions/browser/view_type_utils.h"
++#include "extensions/common/mojom/view_type.mojom.h"
+ #include "cef/libcef/browser/context.h"
+ #include "cef/libcef/browser/thread_util.h"
+ #include "cef/libcef/common/api_version_util.h"
+@@ -222,6 +227,18 @@ bool CefBrowserInfoManager::CanCreateWindow(
+       pending_popup->use_default_browser_creation = true;
+     }
+ 
++    // With --cef-views-tabbed, a popup of a tab in a Views-hosted normal Browser
++    // becomes a tab of that Browser, like in Chrome, instead of a BrowserView of
++    // its own.
++    if (cef::ViewsTabbed() && browser->IsChromeStyle() && browser->HasView()) {
++      auto* chrome_browser =
++          ChromeBrowserHostImpl::FromBaseChecked(browser)->browser();
++      if (chrome_browser &&
++          chrome_browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++        pending_popup->use_default_browser_creation = true;
++      }
++    }
++
+     create_params.popup_with_views_hosted_opener = ShouldCreateViewsHostedPopup(
+         browser, pending_popup->use_default_browser_creation);
+ 
+@@ -651,6 +668,20 @@ bool CefBrowserInfoManager::IsExcludedFrameHost(content::RenderFrameHost* rfh) {
+     return true;
+   }
+ 
++  // Potoo: an extension's side panel, popup or offscreen document that Chrome
++  // made itself has no CefBrowser. Without this its renderer waits for the
++  // timeout.
++  if (cef::ViewsTabbed() && !CefBrowserHostBase::GetBrowserForHost(rfh)) {
++    switch (extensions::GetViewType(web_contents)) {
++      case extensions::mojom::ViewType::kExtensionSidePanel:
++      case extensions::mojom::ViewType::kExtensionPopup:
++      case extensions::mojom::ViewType::kOffscreenDocument:
++        return true;
++      default:
++        break;
++    }
++  }
++
+   return false;
+ }
+ 
+diff --git a/libcef/browser/chrome/browser_util.h b/libcef/browser/chrome/browser_util.h
+index 6ac43f640..940cc55c3 100644
+--- a/libcef/browser/chrome/browser_util.h
++++ b/libcef/browser/chrome/browser_util.h
+@@ -7,10 +7,25 @@
+ #pragma once
+ 
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "chrome/browser/ui/browser.h"
+ 
+ namespace cef {
+ 
++// Potoo: with --cef-views-tabbed, a Chrome-style BrowserView in a Views window
++// keeps a normal Browser with several tabs (instead of a one-tab popup), and
++// hides the tab strip, toolbar and bookmark bar. The client drives the tabs
++// with Chrome commands; every tab gets its own CefBrowser.
++inline bool ViewsTabbed() {
++  static const bool tabbed =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("cef-views-tabbed");
++  return tabbed;
++}
++
++// Potoo: Chrome command for CefBrowserHost::ExecuteChromeCommand that puts the
++// browser's tab to sleep (discards it). Chrome's own commands are positive.
++inline constexpr int kPotooDiscardTab = -20559;
++
+ // BrowserWindowInterface is always implemented by Browser on desktop
+ // platforms. These helpers provide a safe checked downcast.
+ inline Browser* BrowserForBWI(BrowserWindowInterface* bwi) {
+diff --git a/libcef/browser/chrome/chrome_browser_delegate.cc b/libcef/browser/chrome/chrome_browser_delegate.cc
+index d1a4f47e0..da8520a6f 100644
+--- a/libcef/browser/chrome/chrome_browser_delegate.cc
++++ b/libcef/browser/chrome/chrome_browser_delegate.cc
+@@ -13,6 +13,7 @@
+ #include "cef/libcef/browser/chrome/browser_util.h"
+ #include "cef/libcef/browser/chrome/chrome_browser_context.h"
+ #include "cef/libcef/browser/chrome/chrome_browser_host_impl.h"
++#include "cef/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.h"
+ #include "cef/libcef/browser/chrome/views/chrome_browser_view.h"
+ #include "cef/libcef/browser/chrome/views/chrome_child_window.h"
+ #include "cef/libcef/browser/devtools/devtools_window_runner.h"
+@@ -23,6 +24,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
+@@ -262,6 +264,14 @@ void ChromeBrowserDelegate::SetAsDelegate(content::WebContents* web_contents,
+   // Expect runtime style to match.
+   CHECK(platform_delegate->IsChromeStyle());
+ 
++  // Potoo: a further tab of a tabbed Views-hosted Browser.
++  // (The first tab is made while the tab strip is still empty.)
++  if (cef::ViewsTabbed() && create_params_.browser_view &&
++      !create_params_.window_info && !browser_->tab_strip_model()->empty()) {
++    static_cast<CefBrowserPlatformDelegateChromeViews*>(platform_delegate.get())
++        ->set_extra_tab();
++  }
++
+   auto browser_info = CefBrowserInfoManager::GetInstance()->CreateBrowserInfo(
+       is_devtools_popup, platform_delegate->GetBrowserConfig(),
+       create_params_.extra_info);
+@@ -407,6 +417,22 @@ bool ChromeBrowserDelegate::SupportsFramelessPictureInPicture() const {
+ 
+ std::optional<bool> ChromeBrowserDelegate::SupportsWindowFeature(
+     int feature) const {
++  // Potoo: a tabbed Views-hosted Browser shows only the page. The features
++  // stay possible (CanSupportWindowFeature), so new tabs open in this Browser.
++  if (cef::ViewsTabbed() && create_params_.browser_view &&
++      browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++    using Feature = WindowFeatureController::WindowFeature;
++    switch (static_cast<Feature>(feature)) {
++      case Feature::kFeatureTitleBar:
++      case Feature::kFeatureTabStrip:
++      case Feature::kFeatureToolbar:
++      case Feature::kFeatureLocationBar:
++      case Feature::kFeatureBookmarkBar:
++        return false;
++      default:
++        break;
++    }
++  }
+   // Override the default value from
+   // Browser::PictureInPictureBrowserSupportsWindowFeature.
+   if (static_cast<WindowFeatureController::WindowFeature>(feature) ==
+diff --git a/libcef/browser/chrome/chrome_browser_host_impl.cc b/libcef/browser/chrome/chrome_browser_host_impl.cc
+index 959d90d3d..aa161afe7 100644
+--- a/libcef/browser/chrome/chrome_browser_host_impl.cc
++++ b/libcef/browser/chrome/chrome_browser_host_impl.cc
+@@ -9,6 +9,8 @@
+ #include "cef/libcef/browser/browser_platform_delegate.h"
+ #include "cef/libcef/browser/chrome/browser_platform_delegate_chrome.h"
+ #include "cef/libcef/browser/chrome/browser_util.h"
++#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
++#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #include "cef/libcef/browser/chrome/views/chrome_browser_view.h"
+ #include "cef/libcef/browser/chrome/views/chrome_browser_widget.h"
+ #include "cef/libcef/browser/thread_util.h"
+@@ -334,6 +336,19 @@ void ChromeBrowserHostImpl::ExecuteChromeCommand(
+     return;
+   }
+ 
++  // Potoo: puts this tab to sleep as Chrome does (chrome.tabs.discard). Its
++  // page ends, the tab and its history stay, and it loads again when shown.
++  if (cef::ViewsTabbed() && command_id == cef::kPotooDiscardTab) {
++    if (auto* unit =
++            resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++                GetWebContents())) {
++      unit->DiscardTab(
++          ::mojom::LifecycleUnitDiscardReason::PROACTIVE,
++          /*memory_footprint_estimate=*/0);
++    }
++    return;
++  }
++
+   if (browser_) {
+     chrome::ExecuteCommandWithDisposition(
+         browser_, command_id, static_cast<WindowOpenDisposition>(disposition));
+@@ -375,7 +390,8 @@ bool ChromeBrowserHostImpl::Navigate(const content::OpenURLParams& params) {
+     nav_params.source_contents = GetWebContents();
+ 
+     nav_params.tabstrip_add_types = AddTabTypes::ADD_NONE;
+-    if (params.user_gesture) {
++    // With --cef-views-tabbed the embedder decides what is shown and focused.
++    if (params.user_gesture && !cef::ViewsTabbed()) {
+       nav_params.window_action = NavigateParams::WindowAction::kShowWindow;
+     }
+     ::Navigate(&nav_params);
+@@ -420,8 +436,11 @@ Browser* ChromeBrowserHostImpl::CreateBrowser(
+   ChromeBrowserView* chrome_browser_view = nullptr;
+   if (params.browser_view) {
+     if (chrome_params.type == BrowserWindowInterface::TYPE_NORMAL) {
+-      // Don't show most controls.
+-      chrome_params.type = BrowserWindowInterface::TYPE_POPUP;
++      // Don't show most controls (Potoo: unless tabbed, see
++      // ChromeBrowserDelegate::SupportsWindowFeature).
++      if (!cef::ViewsTabbed()) {
++        chrome_params.type = BrowserWindowInterface::TYPE_POPUP;
++      }
+       // Don't show title bar or address.
+       chrome_params.is_trusted_source = true;
+     }
+diff --git a/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.cc b/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.cc
+index 7057fcf0d..b8b07c6c7 100644
+--- a/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.cc
++++ b/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "cef/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.h"
+ 
++#include "cef/libcef/browser/chrome/browser_util.h"
++#include "cef/libcef/browser/chrome/chrome_browser_host_impl.h"
++#include "cef/libcef/browser/chrome/views/chrome_browser_view.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++
+ #include "cef/include/views/cef_window.h"
+ #include "cef/libcef/browser/views/window_impl.h"
+ #include "cef/libcef/common/api_version_util.h"
+@@ -33,14 +38,26 @@ void CefBrowserPlatformDelegateChromeViews::WebContentsCreated(
+     content::WebContents* web_contents,
+     bool owned) {
+   CefBrowserPlatformDelegateChrome::WebContentsCreated(web_contents, owned);
+-  browser_view_->WebContentsCreated(web_contents);
++  if (!extra_tab_) {
++    browser_view_->WebContentsCreated(web_contents);
++  }
+ }
+ 
+ void CefBrowserPlatformDelegateChromeViews::WebContentsDestroyed(
+     content::WebContents* web_contents) {
+   CefBrowserPlatformDelegateChrome::WebContentsDestroyed(web_contents);
++  // Potoo: the first tab closes, but others remain. Chrome's BrowserView
++  // already shows the next active tab and keeps the window's profile.
++  // (The tab has already left its Browser, so ask the BrowserView's.)
++  bool others_remain = false;
++  if (cef::ViewsTabbed() && browser_view_) {
++    if (auto* view = browser_view_->chrome_browser_view();
++        view && view->browser()) {
++      others_remain = !view->browser()->tab_strip_model()->empty();
++    }
++  }
+   // |browser_view_| may be destroyed before this callback arrives.
+-  if (browser_view_) {
++  if (browser_view_ && !extra_tab_ && !others_remain) {
+     browser_view_->WebContentsDestroyed(web_contents);
+   }
+ }
+@@ -48,10 +65,15 @@ void CefBrowserPlatformDelegateChromeViews::WebContentsDestroyed(
+ void CefBrowserPlatformDelegateChromeViews::BrowserCreated(
+     CefBrowserHostBase* browser) {
+   CefBrowserPlatformDelegateChrome::BrowserCreated(browser);
+-  browser_view_->BrowserCreated(browser, base::RepeatingClosure());
++  if (!extra_tab_) {
++    browser_view_->BrowserCreated(browser, base::RepeatingClosure());
++  }
+ }
+ 
+ void CefBrowserPlatformDelegateChromeViews::NotifyBrowserCreated() {
++  if (extra_tab_) {
++    return;
++  }
+   if (auto delegate = browser_view_->delegate()) {
+     delegate->OnBrowserCreated(browser_view_.get(), browser_.get());
+ 
+@@ -81,7 +103,7 @@ void CefBrowserPlatformDelegateChromeViews::NotifyBrowserCreated() {
+ 
+ void CefBrowserPlatformDelegateChromeViews::NotifyBrowserDestroyed() {
+   // |browser_view_| may be destroyed before this callback arrives.
+-  if (browser_view_ && browser_view_->delegate()) {
++  if (browser_view_ && !extra_tab_ && browser_view_->delegate()) {
+     browser_view_->delegate()->OnBrowserDestroyed(browser_view_.get(),
+                                                   browser_.get());
+   }
+@@ -91,13 +113,17 @@ void CefBrowserPlatformDelegateChromeViews::BrowserDestroyed(
+     CefBrowserHostBase* browser) {
+   CefBrowserPlatformDelegateChrome::BrowserDestroyed(browser);
+   // |browser_view_| may be destroyed before this callback arrives.
+-  if (browser_view_) {
++  if (browser_view_ && !extra_tab_) {
+     browser_view_->BrowserDestroyed(browser);
+   }
+   browser_view_ = nullptr;
+ }
+ 
+ void CefBrowserPlatformDelegateChromeViews::CloseHostWindow() {
++  if (extra_tab_) {
++    // Closing a further tab closes only that tab (DoCloseBrowser).
++    return;
++  }
+   views::Widget* widget = GetWindowWidget();
+   if (widget && !widget->IsClosed()) {
+     widget->Close();
+@@ -122,6 +148,22 @@ CefBrowserPlatformDelegateChromeViews::GetBrowserView() const {
+ }
+ 
+ void CefBrowserPlatformDelegateChromeViews::SetFocus(bool setFocus) {
++  // Potoo: in a tabbed Browser, focusing a tab's CefBrowser makes it the
++  // active tab.
++  if (setFocus && cef::ViewsTabbed() && web_contents_) {
++    Browser* chrome_browser = chrome_browser_;
++    if (!chrome_browser && browser_) {
++      chrome_browser =
++          static_cast<ChromeBrowserHostImpl*>(browser_.get())->browser();
++    }
++    if (chrome_browser) {
++      auto* model = chrome_browser->tab_strip_model();
++      const int index = model->GetIndexOfWebContents(web_contents_);
++      if (index != TabStripModel::kNoTab && index != model->active_index()) {
++        model->ActivateTabAt(index);
++      }
++    }
++  }
+   if (setFocus && browser_view_) {
+     browser_view_->RequestFocusSync();
+   }
+diff --git a/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.h b/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.h
+index 53419880c..aaaf4b5dc 100644
+--- a/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.h
++++ b/libcef/browser/chrome/views/browser_platform_delegate_chrome_views.h
+@@ -39,6 +39,10 @@ class CefBrowserPlatformDelegateChromeViews
+ 
+   CefBrowserViewImpl* browser_view() const { return browser_view_.get(); }
+ 
++  // Potoo: this browser is a further tab of a tabbed Browser. It leaves the
++  // BrowserView (which belongs to the first tab) and the window alone.
++  void set_extra_tab() { extra_tab_ = true; }
++
+  private:
+   CefWindowImpl* GetWindowImpl() const;
+ 
+@@ -48,6 +52,7 @@ class CefBrowserPlatformDelegateChromeViews
+   // associated CefBrowserHostBase (which owns this CefBrowserPlatformDelegate
+   // object).
+   base::WeakPtr<CefBrowserViewImpl> browser_view_;
++  bool extra_tab_ = false;
+ };
+ 
+ #endif  // CEF_LIBCEF_BROWSER_CHROME_VIEWS_BROWSER_PLATFORM_DELEGATE_CHROME_VIEWS_H_
+diff --git a/libcef/browser/chrome/views/chrome_browser_view.cc b/libcef/browser/chrome/views/chrome_browser_view.cc
+index 8e9f41a6a..926a403e2 100644
+--- a/libcef/browser/chrome/views/chrome_browser_view.cc
++++ b/libcef/browser/chrome/views/chrome_browser_view.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "cef/libcef/browser/chrome/views/chrome_browser_view.h"
+ 
++#include "cef/libcef/browser/chrome/browser_util.h"
++
+ #include "cef/libcef/browser/chrome/views/chrome_browser_widget.h"
+ #include "cef/libcef/browser/views/browser_view_impl.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -39,6 +41,22 @@ void ChromeBrowserView::InitBrowser(Browser* browser) {
+   DCHECK(web_view_);
+ 
+   ParentClass::AddedToWidget();
++
++  // Potoo: a tabbed Browser shows only the page. The popup layout leaves the
++  // tab strip views where they were made, so hide them.
++  if (cef::ViewsTabbed() &&
++      browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++    for (views::View* child : children()) {
++      const std::string_view name = child->GetClassName();
++      if (name == "TabStripRegionView" ||
++          name.starts_with("HorizontalTabStripRegionView") ||
++          name == "VerticalTabStripRegionView" ||
++          name == "VerticalTabStripBackgroundBlurBackdrop" ||
++          name == "CustomFloatingCorner") {
++        child->SetVisible(false);
++      }
++    }
++  }
+ }
+ 
+ void ChromeBrowserView::Destroyed() {
+diff --git a/libcef/browser/views/window_view.cc b/libcef/browser/views/window_view.cc
+index 9c030f0db..a31369fc6 100644
+--- a/libcef/browser/views/window_view.cc
++++ b/libcef/browser/views/window_view.cc
+@@ -46,11 +46,70 @@
+ #endif
+ 
+ #if defined(USE_AURA)
++#include "cef/libcef/browser/chrome/browser_util.h"
++#include "cef/libcef/browser/chrome/views/chrome_browser_view.h"
+ #include "ui/aura/window.h"
++#include "ui/aura/window_targeter.h"
++#include "ui/views/controls/native/native_view_host.h"
++#include "ui/views/view_utils.h"
+ #endif
+ 
+ namespace {
+ 
++#if defined(USE_AURA)
++// Potoo: in a tabbed window, the native windows of the web views (the app's own
++// interface lies behind everything, as large as the window) would take the
++// clicks meant for what the Chrome-style view draws itself, such as the header
++// of an extension's side panel or an infobar. Where the views say the point
++// shows such a part, the window itself takes the event and the views route it.
++class PotooWindowTargeter : public aura::WindowTargeter {
++ public:
++  explicit PotooWindowTargeter(views::Widget* widget) : widget_(widget) {}
++
++ protected:
++  aura::Window* FindTargetForLocatedEvent(aura::Window* window,
++                                          ui::LocatedEvent* event) override {
++    if (window == widget_->GetNativeView() && DrawnByChrome(event->location()) &&
++        !OtherWidgetAt(window, event->location())) {
++      return window;
++    }
++    return aura::WindowTargeter::FindTargetForLocatedEvent(window, event);
++  }
++
++ private:
++  bool DrawnByChrome(const gfx::Point& point) const {
++    views::View* root = widget_->GetRootView();
++    if (!root) {
++      return false;
++    }
++    bool in_browser = false;
++    for (views::View* view = root->GetEventHandlerForPoint(point); view;
++         view = view->parent()) {
++      if (views::IsViewClass<views::NativeViewHost>(view)) {
++        return false;
++      }
++      if (views::IsViewClass<ChromeBrowserView>(view)) {
++        in_browser = true;
++      }
++    }
++    return in_browser;
++  }
++
++  // An overlay or other child widget above keeps its events.
++  bool OtherWidgetAt(aura::Window* window, const gfx::Point& point) const {
++    for (aura::Window* child : window->children()) {
++      if (child->IsVisible() && child->bounds().Contains(point) &&
++          views::Widget::GetWidgetForNativeView(child) != widget_) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  raw_ptr<views::Widget> widget_;
++};
++#endif
++
+ // Specialize ClientView to handle Widget-related events.
+ class ClientViewEx : public views::ClientView {
+   METADATA_HEADER(ClientViewEx, views::ClientView)
+@@ -665,6 +724,23 @@ void CefWindowView::CreateWidget(gfx::AcceleratedWidget parent_widget) {
+   widget->Init(std::move(params));
+   widget->AddObserver(this);
+ 
++#if BUILDFLAG(IS_LINUX)
++  if (is_frameless_) {
++    // Without remove_standard_frame (see above) the window asks the desktop
++    // for a title bar of its own, and on Wayland KDE and GNOME draw one above
++    // the frameless window. Forcing the custom frame asks for none.
++    widget->set_frame_type(views::Widget::FrameType::kForceCustom);
++    widget->FrameTypeChanged();
++  }
++#endif
++
++#if defined(USE_AURA)
++  if (cef::ViewsTabbed()) {
++    widget->GetNativeView()->SetEventTargeter(
++        std::make_unique<PotooWindowTargeter>(widget));
++  }
++#endif
++
+   // |widget| should now be associated with |this|.
+   DCHECK_EQ(widget, GetWidget());
+   // |widget| must be top-level for focus handling to work correctly.
+@@ -931,6 +1007,14 @@ CefRefPtr<CefOverlayController> CefWindowView::AddOverlayView(
+   if (widget) {
+     // Owned by the View hierarchy. Acts as a z-order reference for the overlay.
+     auto overlay_host_view = AddChildView(std::make_unique<views::View>());
++#if defined(USE_AURA)
++    // Potoo: as large as the window, it would be the target of every point
++    // the views look up (see PotooWindowTargeter). The overlay is a widget of
++    // its own and gets its events there.
++    if (cef::ViewsTabbed()) {
++      overlay_host_view->SetCanProcessEventsWithinSubtree(false);
++    }
++#endif
+ 
+     // Owned by the resulting Widget, after calling Init().
+     auto* overlay_host = new CefOverlayViewHost(this, docking_mode);

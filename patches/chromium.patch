@@ -1,0 +1,252 @@
+--- a/chrome/browser/devtools/protocol/extensions_handler.cc
++++ b/chrome/browser/devtools/protocol/extensions_handler.cc
+@@ -27,6 +27,26 @@
+ #include "extensions/browser/unpacked_installer.h"
+ #include "extensions/common/manifest.h"
+ 
++#include "cef/libcef/features/features.h"
++#include "chrome/browser/extensions/extension_action_runner.h"
++#include "chrome/browser/extensions/extension_view_host.h"
++#include "chrome/browser/extensions/extension_view_host_factory.h"
++#include "chrome/browser/ui/extensions/extension_popup_types.h"
++#include "chrome/browser/ui/extensions/extension_side_panel_utils.h"
++#include "chrome/browser/ui/views/extensions/extension_popup.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/top_container_view.h"
++#include "ui/views/bubble/bubble_anchor.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "extensions/browser/extension_action.h"
++#include "extensions/browser/extension_action_manager.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/common/extension.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_util.h"
++#endif
++
+ namespace {
+ 
+ // Gets an extension with ID `id`. If no extension is found, returns a
+@@ -165,17 +185,26 @@
+ protocol::DispatchResponse ExtensionsHandler::TriggerAction(
+     const std::string& extension_id,
+     const std::string& target_id) {
+-  if (!allow_loading_extensions_) {
++#if BUILDFLAG(ENABLE_CEF)
++  // Potoo: the session of a tab may run an action on its own tab (an empty
++  // target id), as the embedder's own toolbar.
++  const bool potoo = cef::ViewsTabbed();
++#else
++  const bool potoo = false;
++#endif
++  if (!allow_loading_extensions_ && !potoo) {
+     return protocol::Response::ServerError("Method not allowed");
+   }
+ 
+-  auto host = content::DevToolsAgentHost::GetForId(target_id);
++  auto host = content::DevToolsAgentHost::GetForId(
++      potoo && target_id.empty() ? target_id_ : target_id);
+   if (host == nullptr) {
+     return protocol::Response::ServerError(
+         "cannot retrieve host for the provided id");
+   }
+ 
+-  if (host->GetType() != content::DevToolsAgentHost::kTypeTab) {
++  if (host->GetType() != content::DevToolsAgentHost::kTypeTab &&
++      !(potoo && host->GetType() == content::DevToolsAgentHost::kTypePage)) {
+     return protocol::Response::ServerError(
+         "Action can only be triggered on a tab target.");
+   }
+@@ -194,6 +223,56 @@
+ 
+   ExtensionsContainer* extension_container =
+       ExtensionsContainer::From(*browser);
++  if (extension_container == nullptr && potoo) {
++    // Potoo: the Browser has no toolbar, so run the action as its button
++    // would. A popup is for the embedder to show.
++    const extensions::Extension* extension =
++        extensions::ExtensionRegistry::Get(web_contents->GetBrowserContext())
++            ->enabled_extensions()
++            .GetByID(extension_id);
++    auto* runner =
++        extensions::ExtensionActionRunner::GetForWebContents(web_contents);
++    if (!extension || !runner) {
++      return protocol::Response::ServerError(
++          "No action found for the provided extension id.");
++    }
++    switch (runner->RunAction(extension, /*grant_tab_permissions=*/true)) {
++      case extensions::ExtensionAction::ShowAction::kToggleSidePanel:
++        extensions::side_panel_util::ToggleExtensionSidePanel(browser,
++                                                              extension_id);
++        break;
++      case extensions::ExtensionAction::ShowAction::kShowPopup: {
++        // Below the top right corner of the page, under the embedder's
++        // buttons.
++        BrowserView* browser_view =
++            BrowserView::GetBrowserViewForBrowser(browser);
++        const extensions::ExtensionAction* action =
++            extensions::ExtensionActionManager::Get(
++                web_contents->GetBrowserContext())
++                ->GetExtensionAction(*extension);
++        if (!browser_view || !action) {
++          break;
++        }
++        const int tab_id =
++            sessions::SessionTabHelper::IdForTab(web_contents).id();
++        std::unique_ptr<extensions::ExtensionViewHost> popup_host =
++            extensions::ExtensionViewHostFactory::CreatePopupHost(
++                *extension, action->GetPopupUrl(tab_id), browser);
++        if (popup_host) {
++          ExtensionPopup::ShowPopup(browser, std::move(popup_host),
++                                    views::BubbleAnchor(static_cast<views::View*>(
++                                        browser_view->top_container())),
++                                    views::BubbleBorder::TOP_RIGHT,
++                                    PopupShowAction::kShow,
++                                    ShowPopupCallback());
++        }
++        break;
++      }
++      default:
++        break;
++    }
++    return protocol::DispatchResponse::Success();
++  }
+   if (extension_container == nullptr) {
+     return protocol::Response::ServerError(
+         "Browser window does not support extension actions.");
+--- a/chrome/browser/ui/browser_tabstrip.cc
++++ b/chrome/browser/ui/browser_tabstrip.cc
+@@ -31,6 +31,7 @@
+ 
+ #if BUILDFLAG(ENABLE_CEF)
+ #include "cef/libcef/browser/chrome/browser_delegate.h"
++#include "cef/libcef/browser/chrome/browser_util.h"
+ #endif
+ 
+ namespace chrome {
+@@ -127,6 +128,14 @@
+       if (!new_contents) {
+         return nullptr;
+       }
++      // With --cef-views-tabbed, the embedder shows the tabs of a normal
++      // Browser itself and has no other windows: a window becomes a tab.
++      if (cef::ViewsTabbed() &&
++          browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++          (disposition == WindowOpenDisposition::kNewPopup ||
++           disposition == WindowOpenDisposition::kNewWindow)) {
++        disposition = WindowOpenDisposition::kNewForegroundTab;
++      }
+     }
+   }
+ #endif
+--- a/chrome/browser/ui/browser_ui_controller/browser_ui_controller.cc
++++ b/chrome/browser/ui/browser_ui_controller/browser_ui_controller.cc
+@@ -32,6 +32,11 @@
+ #include "content/public/browser/invalidate_type.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/page_transition_types.h"
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_util.h"
++#endif
+ 
+ namespace {
+ 
+@@ -106,7 +111,12 @@
+   //
+   // Note that focusing contents of NTP-initiated navigations is taken care of
+   // elsewhere - see FocusTabAfterNavigationHelper.
+-  if (user_initiated && contents_is_selected &&
++  bool embedder_focuses = false;
++#if BUILDFLAG(ENABLE_CEF)
++  // With --cef-views-tabbed the embedder decides what gets the focus.
++  embedder_focuses = cef::ViewsTabbed();
++#endif
++  if (user_initiated && contents_is_selected && !embedder_focuses &&
+       (window_->IsActive() ||
+        action == NavigateParams::WindowAction::kShowWindow)) {
+     contents->SetInitialFocus();
+--- a/chrome/browser/ui/views/frame/layout/browser_view_layout.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_layout.cc
+@@ -25,6 +25,7 @@
+ #include "ui/views/widget/widget_observer.h"
+ 
+ #if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_util.h"
+ #include "cef/libcef/browser/chrome/views/chrome_views_util.h"
+ #endif
+ 
+@@ -148,6 +149,15 @@
+   if (browser) {
+     switch (browser->GetType()) {
+       case BrowserWindowInterface::Type::TYPE_NORMAL:
++#if BUILDFLAG(ENABLE_CEF)
++        // Potoo: a tabbed Views-hosted CEF Browser shows only the page, like
++        // a popup (see cef::ViewsTabbed).
++        if (cef::ViewsTabbed() && cef::BrowserForBWI(browser)->cef_delegate() &&
++            cef::BrowserForBWI(browser)->cef_delegate()->IsViewsHosted()) {
++          return std::make_unique<BrowserViewPopupLayoutImpl>(
++              std::move(delegate), std::move(views));
++        }
++#endif
+         return std::make_unique<BrowserViewTabbedLayoutImpl>(
+             std::move(delegate), std::move(views));
+       case BrowserWindowInterface::Type::TYPE_APP:
+--- a/chrome/browser/ui/views/frame/layout/browser_view_popup_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_popup_layout_impl.cc
+@@ -4,6 +4,15 @@
+ 
+ #include "chrome/browser/ui/views/frame/layout/browser_view_popup_layout_impl.h"
+ 
++#include <algorithm>
++
++#include "cef/libcef/features/features.h"
++#include "chrome/browser/ui/views/side_panel/side_panel.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_util.h"
++#endif
++
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
+@@ -97,6 +106,22 @@
+     layout.AddChild(views().infobar_container, infobar_bounds, infobar_visible);
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // Potoo: an extension's side panel, on the right of the page.
++  if (cef::ViewsTabbed() &&
++      IsParentedToAndVisible(views().side_panel, views().browser_view)) {
++    const int width =
++        std::clamp(views().side_panel->GetPreferredSize().width(), 320,
++                   std::max(320, params.visual_client_area.width() / 2));
++    gfx::Rect panel_bounds = params.visual_client_area;
++    panel_bounds.set_x(panel_bounds.right() - width);
++    panel_bounds.set_width(width);
++    layout.AddChild(views().side_panel, panel_bounds);
++    params.visual_client_area.set_width(
++        std::max(0, params.visual_client_area.width() - width));
++  }
++#endif
++
+   // Lay out contents container.
+   CHECK(IsParentedToAndVisible(views().multi_contents_view,
+                                views().browser_view));
+--- a/media/BUILD.gn
++++ b/media/BUILD.gn
+@@ -87,11 +87,8 @@
+   }
+ }
+ 
+-if (proprietary_codecs && media_use_ffmpeg) {
+-  assert(
+-      ffmpeg_branding != "Chromium",
+-      "proprietary codecs and ffmpeg_branding set to Chromium are incompatible")
+-}
++# Potoo: "Chromium" is allowed with proprietary_codecs here: FFmpeg gets H.264
++# and AAC from the Flatpak runtime (third_party/ffmpeg, libavcodec_potoo.c).
+ 
+ # Common configuration for targets in the media directory; these must not be
+ # exported since things like USE_NEON have different meanings elsewhere in the
